@@ -182,7 +182,9 @@ def solve(raw):
     if len(raw) > 16384:
         dense, saw_non_ascii = _density(raw)
         if dense:
-            return _count_dense(raw)
+            sample = raw[:16384].decode("utf-8", "ignore").replace("_", " ").split()
+            if len(sample) > 16 and len(set(sample)) * 4 >= len(sample) * 3:
+                return _count_dense(raw)
         ascii_only = not saw_non_ascii
     else:
         ascii_only = raw.isascii()
