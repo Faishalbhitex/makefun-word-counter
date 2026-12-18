@@ -48,6 +48,8 @@ def _top100(counts):
         if value > cutoff:
             replace(heap, value)
             cutoff = heap[0]
+    if cutoff == 1 and max(heap) == 1:
+        return [(k, 1) for k in sorted(counts)[:100]]
     above, ties = [], []
     for token, count in counts.items():
         if count > cutoff:
@@ -70,41 +72,64 @@ def _format(counts):
     return "".join(f"{token} {count}\n" for token, count in top).encode()
 
 
-def _count_dense(raw):
-    text = raw.decode("utf-8").replace("_", " ")
+def _count_dense(raw: bytes) -> bytes:
+    """Fast path for dense non-ASCII UTF-8 text."""
+    text = raw.translate(_TRANS).decode("utf-8")
+    count_elements = _collections._count_elements
+    if "\u0345" not in text:
+        mid_s = len(text) >> 1
+        s1 = text[:4096].split()
+        s2 = text[mid_s : mid_s + 4096].split() if mid_s > 4096 else ()
+        if s1 and all(map(str.isalnum, s1)) and all(map(str.isalnum, s2)):
+            counts: dict[str, int] = {}
+            count_elements(counts, text.casefold().split())
+            if all(map(str.isalnum, counts)):
+                return _format(counts)
+
     findall = _findall()
-    words = text.split()
-    n = len(words)
-    if n > 16 and len(text) <= n * 64:
-        sample = words[::max(1, (n + 511) >> 9)]
+    ws = text.split()
+    n_ws = len(ws)
+    if n_ws > 16 and len(text) <= n_ws * 64:
+        sample = ws[:: max(1, (n_ws + 511) >> 9)]
         if len(set(sample)) * 4 < len(sample) * 3:
-            initial = {}
-            _collections._count_elements(initial, words)
+            d: dict[str, int] = {}
+            count_elements(d, ws)
             counts = {}
-            get = counts.get
-            singles = []
-            for word, amount in initial.items():
-                if word.isalnum():
-                    folded = word.casefold()
-                    counts[folded] = get(folded, 0) + amount
-                elif len(word) > 1:
-                    if amount == 1:
-                        singles.append(word)
+            counts_get = counts.get
+            v1: list[str] = []
+            for w, c in d.items():
+                if w.isalnum():
+                    cf = w.casefold()
+                    counts[cf] = counts_get(cf, 0) + c
+                elif len(w) > 1:
+                    if c == 1:
+                        v1.append(w)
                     else:
-                        for token in findall(word):
-                            folded = token.casefold()
-                            counts[folded] = get(folded, 0) + amount
-            if singles:
-                sub = {}
-                _collections._count_elements(sub, findall(" ".join(singles)))
-                for token, amount in sub.items():
-                    folded = token.casefold()
-                    counts[folded] = get(folded, 0) + amount
+                        for t in findall(w):
+                            cf = t.casefold()
+                            counts[cf] = counts_get(cf, 0) + c
+            if v1:
+                sub: dict[str, int] = {}
+                count_elements(sub, findall(" ".join(v1)))
+                for t, c in sub.items():
+                    cf = t.casefold()
+                    counts[cf] = counts_get(cf, 0) + c
             return _format(counts)
 
-    tokens = findall(text)
+    toks = findall(text)
+    n_toks = len(toks)
     counts = {}
-    _collections._count_elements(counts, map(str.casefold, tokens))
+    if n_toks > 2048:
+        sample = toks[:: max(1, (n_toks + 511) >> 9)]
+        if len(set(sample)) * 4 < len(sample) * 3:
+            raw_counts: dict[str, int] = {}
+            count_elements(raw_counts, toks)
+            counts_get = counts.get
+            for t, c in raw_counts.items():
+                cf = t.casefold()
+                counts[cf] = counts_get(cf, 0) + c
+            return _format(counts)
+    count_elements(counts, map(str.casefold, toks))
     return _format(counts)
 
 
@@ -185,7 +210,7 @@ def solve(raw):
             sample = raw[:16384].decode("utf-8", "ignore").replace("_", " ").split()
             if len(sample) > 16 and len(set(sample)) * 4 >= len(sample) * 3:
                 return _count_dense(raw)
-        ascii_only = not saw_non_ascii
+        ascii_only = False if saw_non_ascii else raw.isascii()
     else:
         ascii_only = raw.isascii()
     return _count_mixed(raw, ascii_only)
